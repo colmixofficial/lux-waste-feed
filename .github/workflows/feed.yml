@@ -1,0 +1,57 @@
+name: Build waste feed
+
+on:
+  schedule:
+    # Every day at 04:17 and 16:17 UTC, after data.public.lu refreshes the source (about 02:00)
+    - cron: "17 4,16 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["build.py", ".github/workflows/feed.yml"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build feed
+        run: python build.py docs
+      - name: Commit feed
+        # Daily commits also keep the schedule alive: GitHub pauses scheduled
+        # workflows in repos with no activity for 60 days.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs
+          if git diff --cached --quiet; then
+            echo "No change"
+          else
+            git commit -m "Feed $(date -u +%Y-%m-%d)"
+            git push
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
