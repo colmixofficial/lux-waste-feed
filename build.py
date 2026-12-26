@@ -36,7 +36,7 @@ def slug(text):
 def download(url, tries=4):
     for attempt in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "lux-waste-feed/1.0 (+github.com/colmixofficial/lux-waste-feed)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "waste-feed/1.0"})
             with urllib.request.urlopen(req, timeout=120) as r:
                 return r.read()
         except Exception as e:  # network hiccup: wait and retry
@@ -53,7 +53,7 @@ def parse(raw):
     need = ["Date", "Type de collecte", "Commune", "Localité", "Rue"]
     missing = [n for n in need if n not in header]
     if missing:
-        raise SystemExit(f"CSV header changed, missing {missing}: {header}")
+        raise RuntimeError(f"CSV header changed, missing {missing}: {header}")
     ix = {n: header.index(n) for n in need}
     for row in rows:
         if len(row) < len(header):
@@ -72,22 +72,13 @@ def parse(raw):
         yield iso, kind, commune, loc, street
 
 
-def build(out):
-    raw = download(SOURCE)
+def documents(rows, now, source=DATASET, licence="CC0"):
+    """Group (iso date, type, municipality, village, street) rows into one document per municipality."""
     # commune -> (loc, street) -> set((date, kind))
     data = defaultdict(lambda: defaultdict(set))
-    count = 0
-    for iso, kind, commune, loc, street in parse(raw):
+    for iso, kind, commune, loc, street in rows:
         data[commune][(loc, street)].add((iso, kind))
-        count += 1
-    if count < 1000 or len(data) < 20:
-        raise SystemExit(f"Source looks broken: {count} rows, {len(data)} municipalities. Keeping the old feed.")
-
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if os.path.isdir(out):
-        shutil.rmtree(out)
-    os.makedirs(os.path.join(out, "c"))
-    index = []
+    docs = []
     for commune in sorted(data, key=slug):
         places = data[commune]
         kinds = sorted({k for s in places.values() for _, k in s})
@@ -108,22 +99,44 @@ def build(out):
                 "dates": [[d, list(t)] for d, t in dates],
             })
         s = slug(commune)
-        doc = {
+        docs.append({
             "commune": commune,
             "slug": s,
             "updated": now,
-            "source": DATASET,
-            "licence": "CC0",
+            "source": source,
+            "licence": licence,
             "types": kinds,
             "zones": zone_list,
-        }
-        with open(os.path.join(out, "c", s + ".json"), "w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-        index.append({
-            "commune": commune,
-            "slug": s,
-            "places": sorted({z["place"] for z in zone_list if z["place"]}),
         })
+    return docs
+
+
+def index_entry(doc):
+    return {
+        "commune": doc["commune"],
+        "slug": doc["slug"],
+        "places": sorted({z["place"] for z in doc["zones"] if z["place"]}),
+    }
+
+
+def national(now):
+    rows = list(parse(download(SOURCE)))
+    docs = documents(rows, now)
+    if len(rows) < 1000 or len(docs) < 80:
+        raise RuntimeError(f"Source looks broken: {len(rows)} rows, {len(docs)} municipalities. Keeping the old feed.")
+    return docs
+
+
+def build(out):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    docs = national(now)
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    os.makedirs(os.path.join(out, "c"))
+    for doc in docs:
+        with open(os.path.join(out, "c", doc["slug"] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+    index = [index_entry(doc) for doc in docs]
 
     with open(os.path.join(out, "index.json"), "w", encoding="utf-8") as f:
         json.dump({"updated": now, "source": DATASET, "licence": "CC0", "communes": index},
@@ -140,7 +153,7 @@ Index: <a href="index.json">index.json</a></p>
 </ul>
 """)
     open(os.path.join(out, ".nojekyll"), "w").close()
-    print(f"{count} rows, {len(index)} municipalities -> {out}")
+    print(f"{len(index)} municipalities -> {out}")
 
 
 if __name__ == "__main__":
